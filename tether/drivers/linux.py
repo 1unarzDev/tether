@@ -9,6 +9,7 @@ A gpio line is requested from the kernel, which grants it to one process: a seco
 """
 
 import glob
+import os
 from pathlib import Path
 import time
 
@@ -70,17 +71,26 @@ def pwm_device(chip_glob):
 
 
 def check(address, capability):
-    """A problem with ADDRESS on this host, or '' when it is reachable."""
+    """(problem, fix) with ADDRESS on this host, or ('', '') when it is reachable and writable."""
+    access = 'tether access install (once per machine, after wiring changes)'
     if capability == 'pwm':
-        found = len(glob.glob(str(address['chip'])))
-        if found != 1:
-            return f'{address["chip"]} matches {found} PWM controllers (is its device tree overlay enabled?)'
+        found = glob.glob(str(address['chip']))
+        if len(found) != 1:
+            return (f'{address["chip"]} matches {len(found)} PWM controllers',
+                    'enable the board\'s overlay for this pin (see its note), then reboot')
+        channel = Path(found[0]) / f'pwm{address.get("channel", 0)}'
+        if not channel.is_dir() and not os.access(Path(found[0]) / 'export', os.W_OK):
+            return 'channel not exported and this user cannot export it', access
+        if channel.is_dir() and not os.access(channel / 'duty_cycle', os.W_OK):
+            return 'channel not writable by this user', access
     if capability == 'gpio':
         try:
-            resolve_gpio_chip(address['bank'])
+            chip = resolve_gpio_chip(address['bank'])
         except (FileNotFoundError, OSError) as error:
-            return str(error)
-    return ''
+            return str(error), 'check gpiodetect on the host, and the container\'s /dev and /sys mounts'
+        if not os.access(chip, os.R_OK | os.W_OK):
+            return f'{chip} not readable and writable by this user', access
+    return '', ''
 
 
 class PwmLine:
@@ -209,3 +219,65 @@ class GpioLine:
             if close is not None:
                 close()
             self.chip = None
+
+
+# Describing a new board: what the kernel offers, for `tether board scan` to draft a board file from.
+
+SYSFS_PWM = '/sys/class/pwm'
+
+
+def scan(pwm_root=SYSFS_PWM, gpio_root=SYSFS_GPIO):
+    """{'pwm': [(chip glob, channel)], 'gpio': [(bank label, line count, {line: name})]}: every PWM channel by its
+    stable platform path and every GPIO bank by label, with the line names the kernel has (where it has them, a
+    header's pins usually are named)."""
+    pwm = []
+    for chip in sorted(Path(pwm_root).glob('pwmchip*')):
+        device = Path(os.path.realpath(chip)).parent           # .../DEVICE/pwm
+        try:
+            channels = int((chip / 'npwm').read_text())
+        except (OSError, ValueError):
+            channels = 1
+        pwm += [(f'{device}/pwmchip*', channel) for channel in range(channels)]
+    gpio = []
+    try:
+        import gpiod
+    except ImportError:
+        gpiod = None
+    for path in sorted(glob.glob('/dev/gpiochip*')) if gpiod is not None else ():
+        chip = None
+        try:
+            chip = gpiod.Chip(path)
+            if hasattr(chip, 'get_info'):                          # libgpiod v2
+                info = chip.get_info()
+                label, count = info.label, info.num_lines
+                names = {i: chip.get_line_info(i).name for i in range(count)}
+            else:
+                label, count = chip.label(), chip.num_lines()
+                names = {i: chip.get_line(i).name() for i in range(count)}
+            gpio.append((label, count, {i: n for i, n in names.items() if n}))
+        except (OSError, PermissionError):
+            continue
+        finally:
+            if chip is not None and hasattr(chip, 'close'):
+                chip.close()
+    if not gpio:                                                   # no gpiod: labels from sysfs, no names
+        for label in sorted(Path(gpio_root).glob('gpiochip*/label')):
+            ngpio = label.parent / 'ngpio'
+            gpio.append((label.read_text().strip(), int(ngpio.read_text()) if ngpio.is_file() else 0, {}))
+    return {'pwm': pwm, 'gpio': gpio}
+
+
+def blink(bank, line_number, seconds=0.5, stop=None):
+    """Toggle one GPIO line (bank label, line) every SECONDS until STOP() is true, then release it low: find which
+    header pin it is with an LED or a meter. The kernel refuses a line another program holds."""
+    held = GpioLine(bank, int(line_number), 'blink')
+    level = True
+    held.open(False)
+    try:
+        while not (stop and stop()):
+            held.write(level)
+            level = not level
+            time.sleep(seconds)
+    finally:
+        held.write(False)
+        held.close(False)

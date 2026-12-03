@@ -14,17 +14,26 @@ pins.yaml (one file, or layers of it merged root first: a fleet's, then a robot'
 
 A board file says what each physical pin can do and how its driver reaches it:
 
+    title: Some Board                # shown; match: model strings `tether init` recognises the board by
+    match: [Some Board Rev 1]
     driver: linux                    # tether.drivers.<driver>
-    header: J2                       # optional, shown by `tether board`
+    headers:                         # how the pins sit, so tools draw them as on the board (optional)
+      J2: {layout: dual, count: 40}  # dual: odd left, even right; dip: down the left, up the right;
+                                     # single: one column; rows: [[a, b], [c], ...] any arrangement;
+                                     # prefix: put before each number (several headers)
     open: false                      # true: any pin id, any capability (the virtual board)
     pins:
-      '7':  {label: GPIO0_D0, pwm: {chip: /sys/devices/platform/x.pwm/pwm/pwmchip*, channel: 0}}
+      '7':  {label: GPIO0_D0, note: overlay pwm7m0, pwm: {chip: /sys/devices/platform/x.pwm/pwm/pwmchip*}}
       '13': {label: GPIO3_D5, gpio: {bank: gpio3, line: 29}}
       '6':  {label: GND}             # no capability: drawn, never assignable
 
+A capability's address is the driver's business, except ``clock``: pins whose pwm addresses share a clock (a
+microcontroller's PWM slice, one PWM expander chip) must run at one frequency, which loading checks.
+
 Where the map is: an explicit path, else $TETHER_MAP: pins.yaml paths separated by ':', root layer first, the
-last one the robot's own (what `save` writes). A layer that does not exist is empty; its directory still counts
-for boards. A tool that layers robot configs (astro) sets TETHER_MAP; tether knows nothing of how the layers are chosen.
+last one the robot's own (what `save` and `tether init` write), else ./pins.yaml. A layer that does not exist is
+empty; its directory still counts for boards. A tool that layers robot configs (astro, from a profile chain) sets
+TETHER_MAP; tether knows nothing of how the layers are chosen.
 
 Layers merge mapping by mapping, key by key; lists and scalars replace. YAML is strict: no duplicate keys,
 anchors, aliases or merge keys. Board files are found in boards/ beside each layer (nearest first), then in this
@@ -42,7 +51,10 @@ from tether.kinds import KINDS
 
 HERE = Path(__file__).resolve().parent
 NAME = re.compile(r'[a-z][a-z0-9_]*')
-CAPABILITIES = ('pwm', 'gpio', 'pixel')
+CAPABILITIES = ('pwm', 'gpio', 'pixel', 'adc')
+PIN_SPEC = ('label', 'note') + CAPABILITIES
+BOARD_KEYS = ('title', 'match', 'driver', 'headers', 'header', 'open', 'pins')
+LAYOUTS = ('dual', 'dip', 'single', 'rows')
 PIN_KEYS = ('at', 'kind', 'timeout')
 DEFAULT_RATE = 20.0
 
@@ -102,10 +114,8 @@ def merge(base, over):
 def layers(path=None):
     """The pins.yaml layers, root first: PATH (a file, a directory holding pins.yaml, or a ':' list), else
     $TETHER_MAP."""
-    spec = str(path) if path else os.environ.get('TETHER_MAP', '')
-    if not spec:
-        raise Error('no pin map: set TETHER_MAP (pins.yaml paths, root first) '
-                    'or name a pins.yaml')
+    spec = str(path) if path else os.environ.get('TETHER_MAP', '') or 'pins.yaml'
+
     out = []
     for part in spec.split(os.pathsep):
         if part:
@@ -127,11 +137,18 @@ class Board:
     name: str
     type: str
     driver: str
-    pins: dict                 # pin id -> {label, pwm|gpio|pixel: address}
+    pins: dict                 # pin id -> {label, note, pwm|gpio|pixel|adc: address}
     options: dict              # the pins.yaml board entry minus type
     header: str = ''
     open: bool = False
     file: str = ''
+    title: str = ''
+    headers: dict = field(default_factory=dict)  # header name -> [(left id, right id or None)], as on the board
+
+    def others(self):
+        """Pin ids of the board file that no header places, in file order."""
+        placed = {i for rows in self.headers.values() for row in rows for i in row}
+        return [p for p in self.pins if p not in placed]
 
     def spec(self, pin):
         if pin in self.pins:
@@ -191,20 +208,68 @@ class PinMap:
         return {pin.at: name for name, pin in self.pins.items()}
 
 
+def board_places(files):
+    """Where board files are looked for: boards/ beside each layer, nearest first, then this package's."""
+    return [Path(f).parent / 'boards' for f in reversed(list(files))] + [HERE / 'boards']
+
+
+def catalog(files=()):
+    """{type: (file, title, match strings)} of every board file a map with these layers can use (nearest wins)."""
+    out = {}
+    for place in board_places(files):
+        for file in sorted(place.glob('*.yaml')) if place.is_dir() else ():
+            if file.stem not in out:
+                try:
+                    spec = read(file)
+                except Error:
+                    continue
+                match = spec.get('match') or []
+                out[file.stem] = (file, str(spec.get('title') or file.stem), [str(m) for m in match])
+    return out
+
+
+def model():
+    """This machine's board model as the kernel reports it (device tree), or ''."""
+    for path in ('/proc/device-tree/model', '/sys/firmware/devicetree/base/model'):
+        try:
+            return Path(path).read_bytes().rstrip(b'\0').decode(errors='replace').strip()
+        except OSError:
+            pass
+    return ''
+
+
+def detect(files=(), found=None, ports=None):
+    """[(board type, port or '')] of the catalog that are here: a match string in this machine's model (FOUND: a
+    model to test), or in the name of a USB serial device (/dev/serial/by-id; PORTS: names to test), for a board
+    reached over USB such as a microcontroller."""
+    found = model() if found is None else found
+    if ports is None:
+        by_id = Path('/dev/serial/by-id')
+        ports = sorted(str(p) for p in by_id.iterdir()) if by_id.is_dir() else []
+    out = []
+    for kind, (_, _, match) in catalog(files).items():
+        if found and any(m in found for m in match):
+            out.append((kind, ''))
+        out += [(kind, port) for port in ports if any(m in Path(port).name for m in match)]
+    return out
+
+
 def board_file(kind, files):
     """boards/KIND.yaml beside the nearest layer that has it, else this package's."""
-    places = [Path(f).parent / 'boards' for f in reversed(files)] + [HERE / 'boards']
+    places = board_places(files)
     for place in places:
         if (place / f'{kind}.yaml').is_file():
             return place / f'{kind}.yaml'
     raise Error(f'no board file {kind}.yaml in ' + ', '.join(str(p) for p in places))
 
 
-def load(path=None):
-    """The pin map (see layers()), checked; raises Error naming the file and key."""
+def load(path=None, empty=False):
+    """The pin map (see layers()), checked; raises Error naming the file and key. EMPTY: no file yet is an empty
+    map (what `tether init` starts from)."""
     files = layers(path)
-    if not any(f.is_file() for f in files):
-        raise Error('no pin map: none of ' + ', '.join(str(f) for f in files) + ' exists')
+    if not empty and not any(f.is_file() for f in files):
+        raise Error('no pin map: none of ' + ', '.join(str(f) for f in files) + ' exists; '
+                    '`tether init` starts one (TETHER_MAP names where; else ./pins.yaml)')
     return build(_merged(files), files, files[-1])
 
 
@@ -233,7 +298,24 @@ def build(raw, files=(), file=None):
             if pin in member_of:
                 raise Error(f'{where}: pin {pin} is in groups {member_of[pin]} and {name}')
             member_of[pin] = name
+    _clocks(out, where)
     return out
+
+
+def _clocks(pin_map, where):
+    """Pins on one pwm clock of a board run at one frequency."""
+    seen = {}
+    for name, pin in pin_map.pins.items():
+        address = pin.board.spec(pin.pin).get(pin.kind.capability)
+        if not isinstance(address, dict) or 'clock' not in address or 'frequency' not in pin.params:
+            continue
+        key = (pin.board.name, str(address['clock']))
+        if key in seen and pin_map.pins[seen[key]].params['frequency'] != pin.params['frequency']:
+            other = pin_map.pins[seen[key]]
+            raise Error(f'{where}: {other.name} ({other.at}) and {name} ({pin.at}) share pwm clock {key[1]} of '
+                        f'{pin.board.type}, so they need one frequency, not {other.params["frequency"]:g} and '
+                        f'{pin.params["frequency"]:g} Hz; move one to a pin on another clock')
+        seen.setdefault(key, name)
 
 
 def _board(name, entry, files, where):
@@ -243,12 +325,44 @@ def _board(name, entry, files, where):
         raise Error(f'{where}: boards.{name} needs a type (a board file name)')
     file = board_file(str(entry['type']), files)
     spec = read(file)
+    unknown = sorted(set(spec) - set(BOARD_KEYS))
+    if unknown:
+        raise Error(f'{file}: unknown key {unknown[0]!r} ({", ".join(BOARD_KEYS)})')
     if not spec.get('driver'):
         raise Error(f'{file}: needs driver')
     pins = {str(pin): dict(value or {}) for pin, value in (spec.get('pins') or {}).items()}
+    for pin, value in pins.items():
+        bad = sorted(set(value) - set(PIN_SPEC))
+        if bad:
+            raise Error(f'{file}: pin {pin}: unknown key {bad[0]!r} (label, note, {", ".join(CAPABILITIES)})')
+    headers = {str(h): _layout(file, str(h), value) for h, value in (spec.get('headers') or {}).items()}
     return Board(name=name, type=str(entry['type']), driver=str(spec['driver']), pins=pins,
-                 options={k: v for k, v in entry.items() if k != 'type'}, header=str(spec.get('header', '')),
-                 open=bool(spec.get('open', False)), file=str(file))
+                 options={k: v for k, v in entry.items() if k != 'type'},
+                 header=str(spec.get('header', '')) or ', '.join(headers), open=bool(spec.get('open', False)),
+                 file=str(file), title=str(spec.get('title') or entry['type']), headers=headers)
+
+
+def _layout(file, header, spec):
+    """[(left id, right id or None)] of a header, row by row as the board has them."""
+    here = f'{file}: headers.{header}'
+    layout = (spec or {}).get('layout', 'dual')
+    if layout not in LAYOUTS:
+        raise Error(f'{here}: layout {layout!r} is not one of {", ".join(LAYOUTS)}')
+    if layout == 'rows':
+        rows = spec.get('rows')
+        if not isinstance(rows, list) or not all(isinstance(r, list) and 1 <= len(r) <= 2 for r in rows):
+            raise Error(f'{here}: rows is a list of [left] or [left, right] pin ids')
+        return [(None if r[0] is None else str(r[0]), None if len(r) < 2 or r[1] is None else str(r[1]))
+                for r in rows]
+    count, prefix = spec.get('count'), str(spec.get('prefix', ''))
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1 or (layout != 'single' and count % 2):
+        raise Error(f'{here}: count is the number of pins (even for {layout})')
+    pid = lambda i: f'{prefix}{i}'                                    # noqa: E731
+    if layout == 'dual':
+        return [(pid(i), pid(i + 1)) for i in range(1, count, 2)]
+    if layout == 'dip':
+        return [(pid(i), pid(count + 1 - i)) for i in range(1, count // 2 + 1)]
+    return [(pid(i), None) for i in range(1, count + 1)]
 
 
 def _pin(name, entry, boards, where):
@@ -356,12 +470,40 @@ def unassign(raw, name):
     if name not in (raw.get('pins') or {}):
         raise Error(f'no pin {name}')
     del raw['pins'][name]
+    return unassign_group(raw, name)
+
+
+def regroup(raw, name, group, role='pin'):
+    """RAW with pin NAME moved into GROUP as a member (ROLE pin, appended) or its power (ROLE power); GROUP None
+    takes it out of any group. A group left without members goes."""
+    raw = unassign_group(plain(raw), name)
+    if group:
+        groups = raw['groups'] = raw.get('groups') or {}
+        entry = groups.setdefault(group, {'pins': []})
+        if role == 'power':
+            entry['power'] = name
+        else:
+            entry['pins'] = list(entry.get('pins') or []) + [name]
+    return raw
+
+
+def unassign_group(raw, name):
     for group_name, group in list((raw.get('groups') or {}).items()):
         group['pins'] = [p for p in group.get('pins', []) if p != name]
         if group.get('power') == name:
             del group['power']
         if not group['pins']:
             del raw['groups'][group_name]
+    return raw
+
+
+def add_board(raw, name, kind, options=None):
+    """RAW with board NAME of type KIND (a board file); refuses a name in use."""
+    raw = plain(raw)
+    boards = raw['boards'] = raw.get('boards') or {}
+    if name in boards:
+        raise Error(f'board {name} exists ({boards[name].get("type")}); name the new one with --as NAME')
+    boards[name] = {'type': kind, **(options or {})}
     return raw
 
 

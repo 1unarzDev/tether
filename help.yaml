@@ -6,11 +6,48 @@ commands:
   - name: tether
     interactive: true
     run: ros2 run tether tether
-    summary: See every named pin of the robot (thrusters, power switches, servos, lights) and assign them on a screen.
-    notes: Arrows pick a pin, Enter moves it to another physical pin, s saves the robot's own pin map layer.
+    summary: See the robot's boards drawn like their pinout cards, with every named pin beside the pin it is wired to, and change them.
+    notes: Arrows move over the pins, a adds a pin (name, what it drives, then only the pins that fit light up), Enter moves one, s saves.
     details: >-
-      The pin map is the pins.yaml layers in $TETHER_MAP, root first (boards, pins, groups), over board files in a
-      boards/ beside any layer (tether/pinmap.py). Without a terminal it prints the list.
+      The pin map is the pins.yaml layers in $TETHER_MAP, root first (else ./pins.yaml), over board files in a
+      boards/ beside any layer or tether's own catalog. Without a terminal it prints the diagram (tether show).
+
+  - name: tether show
+    run: ros2 run tether tether show
+    summary: Print every board as its headers sit, with the names wired to each pin and the groups.
+
+  - name: tether init
+    interactive: true
+    run: ros2 run tether tether init
+    level: setup
+    summary: Start the robot's pin map on this board (found by itself, or picked), or add another board such as a microcontroller.
+    notes: Run it once per robot computer; a second board needs a name, e.g. astro tether init pico --as io port=/dev/ttyACM0.
+    params:
+      - {name: args, type: list, required: false, description: 'The board type from astro tether boards, --as NAME for a second board, and KEY=VALUE for its driver (e.g. port=...); empty finds the board.'}
+    examples:
+      - astro tether init
+      - astro tether init pico --as io
+
+  - name: tether boards
+    run: ros2 run tether tether boards
+    level: setup
+    summary: List the boards tether has files for, and which of them are on this computer or plugged into it.
+
+  - name: tether board scan
+    run: ros2 run tether tether board scan
+    level: setup
+    summary: For a board tether does not know yet - list the PWM channels and GPIO lines this computer offers, and draft a board file.
+    params:
+      - {name: args, type: list, required: false, description: '--write TYPE to draft boards/TYPE.yaml beside the pin map; empty only lists.'}
+
+  - name: tether board blink
+    interactive: true
+    run: ros2 run tether tether board blink
+    level: setup
+    summary: Flash one GPIO line until Enter, to find which header pin it is with an LED or a meter (on a bench only).
+    params:
+      - {name: bank, description: 'The GPIO bank label from tether board scan, e.g. gpio3.', free: a bank label}
+      - {name: line, type: int, description: 'The line number in that bank, e.g. 29.', free: a line number}
 
   - name: tether list
     run: ros2 run tether tether list
@@ -52,7 +89,7 @@ commands:
 
   - name: tether check
     run: ros2 run tether tether check
-    summary: Check that every pin is reachable on this computer and see which program holds each one.
+    summary: Check that every pin is reachable on this computer, see which program holds each one, and how to fix what is not.
 
   - name: tether free
     run: ros2 run tether tether free

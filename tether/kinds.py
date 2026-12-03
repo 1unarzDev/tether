@@ -17,6 +17,7 @@ import math
 
 class Kind:
     name = ''
+    about = ''
     capability = ''
     defaults = {}
     units = ''
@@ -107,12 +108,14 @@ class Pulse(Kind):
 
 class Esc(Pulse):
     name = 'esc'
+    about = 'throttle of a motor ESC'
     centre_key = 'neutral'
     defaults = {'frequency': 50.0, 'min': 1100, 'neutral': 1500, 'max': 1900, 'invert': False}
 
 
 class Servo(Pulse):
     name = 'servo'
+    about = 'angle of a hobby servo'
     centre_key = 'safe'
     defaults = {'frequency': 50.0, 'min': 500, 'safe': 1500, 'max': 2500, 'invert': False}
 
@@ -121,6 +124,7 @@ class Switch(Kind):
     """An on/off line. ``active`` is the level that means on; ``heartbeat`` (Hz, 0 = steady) asks the owner to
     flip the line while on, for a circuit that drops when the flipping stops."""
     name = 'switch'
+    about = 'on/off: a MOSFET, relay, solenoid or LED'
     capability = 'gpio'
     units = 'on/off'
     defaults = {'active': 'high', 'safe': False, 'heartbeat': 0.0}
@@ -146,6 +150,7 @@ class Switch(Kind):
 
 class Duty(Kind):
     name = 'pwm'
+    about = 'duty cycle: a motor driver, dimmer or buzzer'
     capability = 'pwm'
     units = 'duty 0..1'
     defaults = {'frequency': 1000.0, 'safe': 0.0}
@@ -169,6 +174,7 @@ class Duty(Kind):
 
 class Pixel(Kind):
     name = 'pixel'
+    about = 'addressable LEDs (NeoPixel)'
     capability = 'pixel'
     units = 'rgb list'
     defaults = {'count': 1, 'order': 'grb'}

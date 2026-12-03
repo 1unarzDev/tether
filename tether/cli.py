@@ -1,15 +1,25 @@
-"""tether: see, assign and test the robot's named pins (the pin map: $TETHER_MAP's pins.yaml layers).
+"""tether: see, assign and test the robot's named pins (the pin map: $TETHER_MAP's pins.yaml layers, else
+./pins.yaml).
 
-  tether                         the pin screen (a terminal), else the list
+  tether                         the pin screen on a terminal (else the diagram)
+  tether show                    every board drawn as its headers sit, with the names wired to each pin
+  tether init [TYPE] [--as NAME] [KEY=VALUE ...]
+                                 start a pin map (or add a board to it): TYPE from `tether boards`, else the
+                                 board this machine is (or a USB board plugged in); KEY=VALUE go to its driver
+  tether boards                  the board types there are files for, and which are here
+  tether board [BOARD]           each board's pins: label, what it can do, what is assigned
+  tether board scan [--write TYPE]
+                                 what this machine's kernel offers (PWM channels, GPIO banks and line names);
+                                 --write drafts boards/TYPE.yaml beside the pin map to finish by hand
+  tether board blink BANK LINE   toggle one GPIO line until Enter, to find its header pin (bench only)
   tether list                    every pin: where, what kind, who holds it, its settings
-  tether board [BOARD]           each board's physical pins and what is assigned to them
   tether set NAME BOARD/PIN KIND [KEY=VALUE ...]
                                  assign (or move, or re-kind) a pin; KEY=VALUE are kind settings
   tether unset NAME              remove a pin (and from its group)
   tether test NAME [VALUE] [SECONDS]
                                  hold a pin (or a whole group, powered at its safe values) at VALUE for SECONDS
                                  (default: until Enter), then safe; refuses a pin another program holds
-  tether check                   whether every pin is reachable on this machine and who holds it
+  tether check                   whether every pin is reachable on this machine, who holds it, and the fix
   tether free [NAME ...]         stop the programs holding these pins (default: all)
   tether access list|install     what the boot-time access service prepares; install it (sudo)
 
@@ -24,7 +34,7 @@ import sys
 import tempfile
 import time
 
-from tether import claim, drivers, pinmap
+from tether import claim, diagram, drivers, pinmap
 
 HERE = Path(__file__).resolve().parent
 
@@ -68,6 +78,132 @@ def show_board(pins, only=None):
             print('  ' + table(rows).replace('\n', '\n  '))
 
 
+def show_boards(files):
+    here = {kind: port for kind, port in pinmap.detect(files)}
+    rows = [('TYPE', 'BOARD', 'DRIVER', 'HERE', 'FILE')]
+    for kind, (file, title, _) in pinmap.catalog(files).items():
+        driver = pinmap.read(file).get('driver', '')
+        rows.append((kind, title, driver, ('yes ' + here[kind]).strip() if kind in here else '', str(file)))
+    print(table(rows))
+
+
+def init(argv, interactive):
+    """`tether init [TYPE] [--as NAME] [KEY=VALUE ...]`: a board added to the robot's own layer."""
+    name, kind, pairs = None, None, []
+    args = list(argv)
+    while args:
+        word = args.pop(0)
+        if word == '--as' and args:
+            name = args.pop(0)
+        elif '=' in word:
+            pairs.append(word)
+        elif kind is None:
+            kind = word
+        else:
+            raise pinmap.Error(f'init: unexpected {word!r}')
+    pins = pinmap.load(empty=True)
+    known = pinmap.catalog(pins.layers)
+    found = pinmap.detect(pins.layers)
+    port = ''
+    if kind is None:
+        if len(found) == 1:
+            kind, port = found[0]
+            print(f'found {known[kind][1]}' + (f' at {port}' if port else ''))
+        elif interactive:
+            from tether import screen
+            options = [(k, p) for k, p in found] + [(k, '') for k in known if (k, '') not in found]
+            here = set(found)
+            index = screen.choose('Which board is this pin map for?',
+                                  [(known[k][1], ('here' + (f', {p}' if p else '')) if (k, p) in here else k)
+                                   for k, p in options])
+            if index is None:
+                return 1
+            kind, port = options[index]
+        else:
+            raise pinmap.Error('init: name a board type (tether boards lists them)' +
+                               (f'; several are here: {", ".join(k for k, _ in found)}' if found else ''))
+    if kind not in known:
+        raise pinmap.Error(f'init: no board file {kind}.yaml (tether boards lists them; '
+                           '`tether board scan --write TYPE` drafts one)')
+    options = {}
+    for pair in pairs:
+        key, _, value = pair.partition('=')
+        options[key] = pinmap.parse(value)
+    if port and 'port' not in options:
+        options['port'] = port
+    name = name or ('main' if not pins.boards else None)
+    if name is None:
+        raise pinmap.Error(f'init: the map has boards ({", ".join(pins.boards)}); name this one with --as NAME')
+    pins.file.parent.mkdir(parents=True, exist_ok=True)
+    if not pins.file.exists():
+        pins.file.write_text('# The robot\'s pins: `tether` shows and edits them.\n')
+    pins = pinmap.save(pins, pinmap.add_board(pins.raw, name, kind, options))
+    print(f'{name}: {known[kind][1]} in {pins.file}\n')
+    if interactive:
+        from tether import screen
+        return screen.run(pins)
+    print(diagram.text(pins))
+    return 0
+
+
+def scan(argv):
+    from tether.drivers import linux
+    found = linux.scan()
+    rows = [('PWM CHANNEL', 'CHIP (stable path)')] + [(str(c), chip) for chip, c in found['pwm']]
+    print(table(rows) if found['pwm'] else 'no PWM channels (an overlay may need enabling)')
+    print()
+    for label, count, names in found['gpio']:
+        named = ', '.join(f'{i}={n}' for i, n in list(names.items())[:12]) + (' ...' if len(names) > 12 else '')
+        print(f'gpio bank {label}: {count} lines' + (f'; named: {named}' if names else ''))
+    if not found['gpio']:
+        print('no GPIO banks seen (python3-libgpiod, or the container /dev and /sys mounts)')
+    if argv[:1] == ['--write'] and len(argv) == 2:
+        pins = pinmap.load(empty=True)
+        target = pins.file.parent / 'boards' / f'{argv[1]}.yaml'
+        if target.exists():
+            raise pinmap.Error(f'{target} exists; edit it, or pick another name')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(draft(found, pinmap.model() or argv[1]))
+        print(f'\ndrafted {target}: give each pin its header number and label, delete what the header lacks, '
+              f'then `tether init {argv[1]}`')
+    return 0
+
+
+def draft(found, title):
+    lines = [f'# Drafted by `tether board scan` on {title}. Rename each pin to its header number, add its label',
+             '# (and note, e.g. the overlay that enables it), add power and ground pins as {label: GND}, delete',
+             '# what the header lacks. `tether board blink BANK LINE` finds a line\'s header pin with an LED.',
+             f'title: {title}', f'match: [{title}]', 'driver: linux', 'headers:',
+             '  J1: {layout: dual, count: 40}        # dual, dip, single, or rows: [[a, b], ...]', 'pins:']
+    for i, (chip, channel) in enumerate(found['pwm']):
+        lines.append(f"  pwm{i}: {{pwm: {{chip: '{chip}', channel: {channel}}}}}")
+    for label, _, names in found['gpio']:
+        for line, name in names.items():
+            lines.append(f"  {label}-{line}: {{label: {name}, gpio: {{bank: {label}, line: {line}}}}}")
+    if not any(names for _, _, names in found['gpio']):
+        lines += [f'  # gpio bank {label}: {count} lines, e.g. {{label: NAME, gpio: {{bank: {label}, line: N}}}}'
+                  for label, count, _ in found['gpio']]
+    return '\n'.join(lines) + '\n'
+
+
+def blink(bank, line):
+    from tether.drivers import linux
+    import threading
+    print(f'blinking {bank} line {line}: watch for the LED or meter; only on a bench, whatever is wired to it '
+          'switches. Enter stops.')
+    done = threading.Event()
+    worker = threading.Thread(target=linux.blink, args=(bank, line), kwargs={'stop': done.is_set})
+    worker.start()
+    try:
+        input()
+    except (KeyboardInterrupt, EOFError):
+        print()
+    finally:
+        done.set()
+        worker.join()
+    return 0
+
+
 def set_pin(pins, name, at, kind, pairs):
     return pinmap.save(pins, pinmap.configure(pinmap.assign(pins.raw, name, at, kind), name, pairs))
 
@@ -98,14 +234,21 @@ def test(pins, name, value=None, seconds=None):
 
 
 def check(pins):
+    """Every pin: reachable, who holds it, and for a problem the fix."""
     bad = 0
-    rows = [('NAME', 'AT', 'STATE')]
+    rows = [('NAME', 'AT', 'STATE', 'FIX')]
     for name, pin in pins.pins.items():
-        module = drivers.module(pin.board.driver)
-        problem = module.check(pin.address, pin.kind.capability) if hasattr(module, 'check') else ''
+        try:
+            module = drivers.module(pin.board.driver)
+            problem, fix = module.check(pin.address, pin.kind.capability) if hasattr(module, 'check') else ('', '')
+        except ValueError as error:
+            problem, fix = str(error), f'a driver for {pin.board.type} boards'
+        note = str(pin.board.spec(pin.pin).get('note', ''))
+        if problem and note and 'overlay' in fix:
+            fix = f'enable {note}, then reboot'
         who = claim.holder(pin)
         bad += bool(problem)
-        rows.append((name, pin.at, problem or (f'held by {who}' if who else 'ok, free')))
+        rows.append((name, pin.at, problem or (f'held by {who}' if who else 'ok, free'), fix))
     print(table(rows))
     return 1 if bad else 0
 
@@ -189,17 +332,29 @@ def main(argv=None):
     if argv[:1] in (['-h'], ['--help'], ['help']):
         print(__doc__.strip())
         return 0
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    verb, args = (argv[0], argv[1:]) if argv else ('screen', [])
     try:
+        if verb == 'init':
+            return init(args, interactive)
+        if verb == 'boards':
+            show_boards(pinmap.layers())
+            return 0
+        if verb == 'board' and args[:1] == ['scan']:
+            return scan(args[1:])
+        if verb == 'board' and args[:1] == ['blink'] and len(args) == 3:
+            return blink(args[1], args[2])
         pins = pinmap.load()
-        verb, args = (argv[0], argv[1:]) if argv else ('screen', [])
         if verb == 'screen':
-            if sys.stdin.isatty() and sys.stdout.isatty():
+            if interactive:
                 from tether import screen
                 return screen.run(pins)
-            verb = 'list'
-        if verb == 'list':
+            verb = 'show'
+        if verb == 'show' and not args:
+            print(diagram.text(pins, utf=_utf()))
+        elif verb == 'list':
             show_list(pins)
-        elif verb == 'board':
+        elif verb == 'board' and len(args) <= 1:
             show_board(pins, args[0] if args else None)
         elif verb == 'set' and len(args) >= 3:
             show_list(set_pin(pins, args[0], args[1], args[2], args[3:]))
@@ -218,10 +373,15 @@ def main(argv=None):
         else:
             print(__doc__.strip(), file=sys.stderr)
             return 2
-    except (pinmap.Error, claim.Busy, KeyError, ValueError) as error:
+    except (pinmap.Error, claim.Busy, KeyError, ValueError, OSError) as error:
         print(f'tether: {error}', file=sys.stderr)
         return 1
     return 0
+
+
+def _utf():
+    from tether import look
+    return look.utf8()
 
 
 if __name__ == '__main__':

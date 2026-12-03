@@ -33,6 +33,34 @@ Layers are plain files: `$TETHER_MAP` lists `pins.yaml` layers root first. tethe
 workspace tool (astro) sets the variable from the robot's profile chain. Strict YAML (no duplicate keys,
 anchors or merge keys) because a silently duplicated pin is a thruster on the wrong output.
 
+## Adding a device
+
+| What is new | What to add | Example |
+|---|---|---|
+| a board of a known family | a board file: title, match, headers (layout), pins with label and capabilities | a Jetson or Pi header on the linux driver |
+| a board nobody described | `tether board scan --write TYPE` drafts it; `tether board blink` finds pins | a custom carrier board |
+| a new way to reach boards | one module in `tether/drivers/` (`line`, optional `check`, `scan`) | `serial` for a microcontroller |
+| a limit shared by pins | `clock:` in the pwm address; loading and the screen enforce one frequency | the Pico's PWM slices, a PCA9685 |
+
+A board's layout is data (`dual`, `dip`, `single`, or explicit `rows`), so the screen draws a Pi header, a Pico's
+edge and a custom connector the same way, and only boards that describe a layout are drawn positionally; the
+rest are lists. The Pico file is in the catalog already: maps that use it draw, edit and check today, and are
+driven once the serial driver and its firmware exist (roadmap 2).
+
+## Where configuration lives
+
+tether reads files, never a configuration system. The rule is: **board files describe hardware anyone can buy**
+(the catalog in tether), **pin maps describe one robot** (wherever that robot's configuration lives).
+
+- A team keeps each robot's `pins.yaml` beside the rest of that robot's configuration (for astro users, in the
+  profile directory), and custom boards in a `boards/` next to them.
+- Layering is how a fleet shares: the fleet layer's `pins.yaml` (or just its `boards/`) under each robot's, and
+  a simulator layer on top that swaps boards to `virtual`.
+- `TETHER_MAP` is the only contract. astro computes it from the profile chain; a robot without astro sets it
+  in its environment or keeps a `pins.yaml` where tether runs.
+- `tether init` and the screen write only the last layer, so a fleet's shared pins are never edited from one
+  robot.
+
 ## Safety model
 
 - Every kind has a safe value; opening a pin writes it before anything else.

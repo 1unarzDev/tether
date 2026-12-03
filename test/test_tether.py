@@ -477,3 +477,59 @@ def test_cli_test_holds_then_releases_safe(tmp_path, monkeypatch, capsys):
     assert seen == ['1700000']
     assert (chips[1] / 'pwm0' / 'duty_cycle').read_text() == '1500000'
     assert (chips[1] / 'pwm0' / 'enable').read_text() == '0'
+
+
+# Setting up: the catalog, init, detection, scan
+
+def test_init_starts_a_map_from_the_catalog_and_shows_it(tmp_path, monkeypatch, capsys):
+    from tether import cli
+    monkeypatch.setenv('TETHER_MAP', str(tmp_path / 'robot' / 'pins.yaml'))
+    monkeypatch.setattr(pinmap, 'detect', lambda *a, **k: [])
+    assert cli.main(['init', 'odroid-m2']) == 0
+    assert cli.main(['init', 'pico', '--as', 'io', 'port=/dev/ttyACM0']) == 0
+    out = capsys.readouterr().out
+    assert 'io  Raspberry Pi Pico (serial)' in out and ' 1 ▪ ▪ 2 ' in out              # drawn as on the board
+    assert "io:   {type: pico, port: /dev/ttyACM0}" in (tmp_path / 'robot' / 'pins.yaml').read_text()
+    assert cli.main(['init', 'pico']) == 1                                              # a second board needs --as
+    assert '--as NAME' in capsys.readouterr().err
+
+
+def test_detect_by_model_or_usb_serial_name():
+    found = pinmap.detect(found='Hardkernel ODROID-M2', ports=['/dev/serial/by-id/usb-Raspberry_Pi_Pico_E6-if00'])
+    assert ('odroid-m2', '') in found and ('pico', '/dev/serial/by-id/usb-Raspberry_Pi_Pico_E6-if00') in found
+    assert pinmap.detect(found='Some Laptop', ports=[]) == []
+
+
+def test_pins_on_one_pwm_clock_need_one_frequency(tmp_path):
+    (tmp_path / 'pins.yaml').write_text('boards: {io: {type: pico}}\npins:\n  tilt: {at: io/1, kind: servo}\n'
+                                        '  fan: {at: io/2, kind: pwm}\n')            # GP0 and GP1: slice 0
+    with pytest.raises(pinmap.Error, match='share pwm clock slice0 .* one frequency, not 50 and 1000 Hz'):
+        pinmap.load(tmp_path / 'pins.yaml')
+    (tmp_path / 'pins.yaml').write_text('boards: {io: {type: pico}}\npins:\n  tilt: {at: io/1, kind: servo}\n'
+                                        '  fan: {at: io/4, kind: pwm}\n')            # GP2: slice 1
+    assert pinmap.load(tmp_path / 'pins.yaml').pins['fan'].board.title == 'Raspberry Pi Pico'
+
+
+def test_check_says_how_to_fix(tmp_path, monkeypatch, capsys):
+    from tether import cli
+    (tmp_path / 'pins.yaml').write_text('boards: {main: {type: odroid-m2}, io: {type: pico}}\npins:\n'
+                                        '  fl: {at: main/7, kind: esc}\n  gun: {at: io/4, kind: switch}\n')
+    monkeypatch.setenv('TETHER_MAP', str(tmp_path / 'pins.yaml'))
+    assert cli.main(['check']) == 1
+    out = capsys.readouterr().out
+    assert 'enable overlay pwm7m0, then reboot' in out and "no tether driver 'serial' yet" in out
+
+
+def test_scan_drafts_a_board_file_that_loads(tmp_path):
+    from tether import cli
+    device = tmp_path / 'devices' / 'platform' / 'x.pwm' / 'pwm' / 'pwmchip3'
+    device.mkdir(parents=True)
+    (device / 'npwm').write_text('2\n')
+    (tmp_path / 'class').mkdir()
+    (tmp_path / 'class' / 'pwmchip3').symlink_to(device)
+    found = linux.scan(pwm_root=tmp_path / 'class', gpio_root=tmp_path / 'none')
+    assert found['pwm'] == [(f'{device.parent}/pwmchip*', 0), (f'{device.parent}/pwmchip*', 1)]
+    (tmp_path / 'boards').mkdir()
+    (tmp_path / 'boards' / 'new.yaml').write_text(cli.draft(found, 'New Board'))
+    (tmp_path / 'pins.yaml').write_text('boards: {main: {type: new}}\npins:\n  a: {at: main/pwm1, kind: esc}\n')
+    assert pinmap.load(tmp_path / 'pins.yaml').pins['a'].address['channel'] == 1
