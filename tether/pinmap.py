@@ -21,14 +21,24 @@ A board file says what each physical pin can do and how its driver reaches it:
       J2: {layout: dual, count: 40}  # dual: odd left, even right; dip: down the left, up the right;
                                      # single: one column; rows: [[a, b], [c], ...] any arrangement;
                                      # prefix: put before each number (several headers)
+    volts: 3.3                       # logic level of every pin (a header's or a pin's own volts win)
     open: false                      # true: any pin id, any capability (the virtual board)
     pins:
-      '7':  {label: GPIO0_D0, note: overlay pwm7m0, pwm: {chip: /sys/devices/platform/x.pwm/pwm/pwmchip*}}
-      '13': {label: GPIO3_D5, gpio: {bank: gpio3, line: 29}}
+      '7':  {label: GPIO0_D0, pwm: {chip: /sys/devices/platform/x.pwm/pwm/pwmchip*, controller: pwm7,
+             route: pwm7m0}}         # route: the overlay (pin mux) that puts the controller on this pad
+      '8':  {label: GPIO0_B5, also: [uart2_tx], reserved: the debug console}   # reserved: never assignable
+      '13': {label: GPIO3_D5, rest: low, gpio: {bank: gpio3, line: 29}}    # rest: the pad at reset (pulled)
+      '16': {label: GPIO1_A0, boot: pulled low at power-on selects eMMC boot, gpio: {bank: gpio1, line: 0}}
       '6':  {label: GND}             # no capability: drawn, never assignable
 
+Pin keys besides capabilities: label, note, volts, also (its other functions), reserved (why it is not free),
+boot (what driving it at power-on does), rest (low, high or floating: the level before any program claims it).
+
 A capability's address is the driver's business, except ``clock``: pins whose pwm addresses share a clock (a
-microcontroller's PWM slice, one PWM expander chip) must run at one frequency, which loading checks.
+microcontroller's PWM slice, one PWM expander chip) must run at one frequency; and ``controller`` (with
+``channel``): a PWM output an SBC can route to several pads, one at a time, so two pins cannot both use it.
+Loading checks both. In pins.yaml a pin's ``rest`` says what its wiring holds it at before a program claims it
+(an external pull resistor), over the board's.
 
 Where the map is: an explicit path, else $TETHER_MAP: pins.yaml paths separated by ':', root layer first, the
 last one the robot's own (what `save` and `tether init` write), else ./pins.yaml. A layer that does not exist is
@@ -52,10 +62,11 @@ from tether.kinds import KINDS
 HERE = Path(__file__).resolve().parent
 NAME = re.compile(r'[a-z][a-z0-9_]*')
 CAPABILITIES = ('pwm', 'gpio', 'pixel', 'adc')
-PIN_SPEC = ('label', 'note') + CAPABILITIES
-BOARD_KEYS = ('title', 'match', 'driver', 'headers', 'header', 'open', 'pins')
+PIN_SPEC = ('label', 'note', 'volts', 'also', 'reserved', 'boot', 'rest') + CAPABILITIES
+RESTS = ('low', 'high', 'floating')
+BOARD_KEYS = ('title', 'match', 'driver', 'headers', 'header', 'open', 'pins', 'volts')
 LAYOUTS = ('dual', 'dip', 'single', 'rows')
-PIN_KEYS = ('at', 'kind', 'timeout')
+PIN_KEYS = ('at', 'kind', 'timeout', 'rest')
 DEFAULT_RATE = 20.0
 
 
@@ -144,6 +155,16 @@ class Board:
     file: str = ''
     title: str = ''
     headers: dict = field(default_factory=dict)  # header name -> [(left id, right id or None)], as on the board
+    volts: float = None                          # the board's logic level, when its file says
+    header_volts: dict = field(default_factory=dict)
+
+    def volts_of(self, pin):
+        """The logic level of PIN: its own volts, else its header's, else the board's (None: not recorded)."""
+        spec = self.pins.get(pin) or {}
+        if 'volts' in spec:
+            return spec['volts']
+        header = next((h for h, rows in self.headers.items() for row in rows if pin in row), None)
+        return self.header_volts.get(header, self.volts)
 
     def others(self):
         """Pin ids of the board file that no header places, in file order."""
@@ -158,7 +179,9 @@ class Board:
         return None
 
     def capabilities(self, pin):
-        return [c for c in CAPABILITIES if c in (self.spec(pin) or {})]
+        """What PIN can be assigned to do (nothing while reserved)."""
+        spec = self.spec(pin) or {}
+        return [] if spec.get('reserved') else [c for c in CAPABILITIES if c in spec]
 
 
 @dataclass
@@ -169,6 +192,7 @@ class Pin:
     kind: object
     params: dict
     timeout: float = 0.0
+    rest: str = ''             # low, high or floating before any program claims it; '' when not recorded
 
     @property
     def at(self):
@@ -299,7 +323,32 @@ def build(raw, files=(), file=None):
                 raise Error(f'{where}: pin {pin} is in groups {member_of[pin]} and {name}')
             member_of[pin] = name
     _clocks(out, where)
+    _controllers(out, where)
     return out
+
+
+def controller_of(pin_map, board, pin_id, capability='pwm'):
+    """(board, controller, channel) of a pad's pwm address when its file names a controller, else None."""
+    address = pin_map.boards[board].spec(pin_id).get(capability) if pin_map.boards[board].spec(pin_id) else None
+    if isinstance(address, dict) and 'controller' in address:
+        return board, str(address['controller']), str(address.get('channel', 0))
+    return None
+
+
+def _controllers(pin_map, where):
+    """A routable PWM output drives one pad at a time."""
+    seen = {}
+    for name, pin in pin_map.pins.items():
+        key = controller_of(pin_map, pin.board.name, pin.pin, pin.kind.capability) \
+            if pin.kind.capability == 'pwm' else None
+        if key in seen:
+            other = pin_map.pins[seen[key]]
+            routes = [str(p.board.spec(p.pin)['pwm'].get('route', '?')) for p in (other, pin)]
+            raise Error(f'{where}: {other.name} ({other.at}) and {name} ({pin.at}) both need {key[1]} channel '
+                        f'{key[2]} (routes {routes[0]} and {routes[1]}); it drives one pad at a time, so move one '
+                        'to a pad of another controller')
+        if key:
+            seen[key] = name
 
 
 def _clocks(pin_map, where):
@@ -334,12 +383,35 @@ def _board(name, entry, files, where):
     for pin, value in pins.items():
         bad = sorted(set(value) - set(PIN_SPEC))
         if bad:
-            raise Error(f'{file}: pin {pin}: unknown key {bad[0]!r} (label, note, {", ".join(CAPABILITIES)})')
+            raise Error(f'{file}: pin {pin}: unknown key {bad[0]!r} ({", ".join(PIN_SPEC)})')
+        _electrics(f'{file}: pin {pin}', value)
+    _volts(f'{file}: volts', spec.get('volts'))
     headers = {str(h): _layout(file, str(h), value) for h, value in (spec.get('headers') or {}).items()}
+    header_volts = {str(h): _volts(f'{file}: headers.{h}.volts', (v or {}).get('volts'))
+                    for h, v in (spec.get('headers') or {}).items() if (v or {}).get('volts') is not None}
     return Board(name=name, type=str(entry['type']), driver=str(spec['driver']), pins=pins,
                  options={k: v for k, v in entry.items() if k != 'type'},
                  header=str(spec.get('header', '')) or ', '.join(headers), open=bool(spec.get('open', False)),
-                 file=str(file), title=str(spec.get('title') or entry['type']), headers=headers)
+                 file=str(file), title=str(spec.get('title') or entry['type']), headers=headers,
+                 volts=spec.get('volts'), header_volts=header_volts)
+
+
+def _volts(where, value):
+    if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 50):
+        raise Error(f'{where}: volts is the logic level, e.g. 3.3 or 1.8')
+    return value
+
+
+def _electrics(where, spec):
+    """The keys of a board pin besides its capabilities, checked."""
+    _volts(where, spec.get('volts'))
+    if 'also' in spec and not (isinstance(spec['also'], list) and all(isinstance(a, str) for a in spec['also'])):
+        raise Error(f'{where}: also is a list of the pin\'s other functions, e.g. [uart2_tx, i2c1_sda]')
+    for key in ('reserved', 'boot', 'note', 'label'):
+        if key in spec and not isinstance(spec[key], (str, int, float)):
+            raise Error(f'{where}: {key} is text')
+    if 'rest' in spec and spec['rest'] not in RESTS:
+        raise Error(f'{where}: rest is one of {", ".join(RESTS)}')
 
 
 def _layout(file, header, spec):
@@ -380,6 +452,12 @@ def _pin(name, entry, boards, where):
     kind = KINDS.get(entry['kind'])
     if kind is None:
         raise Error(f'{here}: unknown kind {entry["kind"]!r} ({", ".join(KINDS)})')
+    if board.spec(pin_id).get('reserved'):
+        raise Error(f'{here}: {board.name}/{pin_id} is reserved: {board.spec(pin_id)["reserved"]}')
+    rest = entry.get('rest', '')
+    if rest and rest not in RESTS:
+        raise Error(f'{here}: rest is one of {", ".join(RESTS)} (what the wiring holds it at before a program '
+                    'claims it)')
     if kind.capability not in board.capabilities(pin_id):
         has = ', '.join(board.capabilities(pin_id)) or 'nothing'
         raise Error(f'{here}: {board.name}/{pin_id} ({board.spec(pin_id).get("label", "")}) has no '
@@ -391,7 +469,8 @@ def _pin(name, entry, boards, where):
         params = kind.params({k: v for k, v in entry.items() if k not in PIN_KEYS}, here)
     except ValueError as error:
         raise Error(str(error)) from None
-    return Pin(name=name, board=board, pin=pin_id, kind=kind, params=params, timeout=float(timeout))
+    return Pin(name=name, board=board, pin=pin_id, kind=kind, params=params, timeout=float(timeout),
+               rest=str(rest or board.spec(pin_id).get('rest', '')))
 
 
 def _group(name, entry, pins, where):
@@ -415,6 +494,50 @@ def _group(name, entry, pins, where):
     return Group(name=name, pins=members, power=power)
 
 
+# Warnings: what loads fine but deserves a look before wiring or powering up.
+
+def safe_level(pin):
+    """The physical level a switch's safe value is ('high' or 'low')."""
+    on = bool(pin.params['safe'])
+    return 'high' if on == (pin.params['active'] == 'high') else 'low'
+
+
+def warnings(pin_map, name=None):
+    """[(pin or board name, problem, fix)] for every pin (or NAME's): a switch that rests away from its safe level
+    before a program claims it (or nobody recorded where it rests), a boot-strap pad, a logic level not recorded or
+    below 3.3 V."""
+    out, boards = [], set()
+    for pin_name, pin in pin_map.pins.items():
+        if name and pin_name != name:
+            continue
+        spec = pin.board.spec(pin.pin) or {}
+        group = pin_map.group_of(pin_name)
+        role = f' (powers {group.name})' if group and group.power == pin_name else ''
+        if pin.kind.name == 'switch':
+            safe = safe_level(pin)
+            if not pin.rest:
+                out.append((pin_name, f'nothing records what holds it before a program claims it{role}',
+                            f'check the wiring, then rest=low|high|floating (safe is {safe})'))
+            elif pin.rest == 'floating':
+                out.append((pin_name, f'floats until a program claims it{role}; it may switch on at boot',
+                            f'a pull-{"down" if safe == "low" else "up"} resistor to {safe}, then rest={safe}'))
+            elif pin.rest != safe:
+                out.append((pin_name, f'rests {pin.rest} = on until a program claims it{role}',
+                            f'a pull-{"down" if safe == "low" else "up"} resistor stronger than the pad, or '
+                            f'active={"low" if pin.params["active"] == "high" else "high"} wiring'))
+        if spec.get('boot'):
+            out.append((pin_name, f'boot pin: {spec["boot"]}', 'keep what it drives from pulling it at power-on'))
+        volts = pin.board.volts_of(pin.pin)
+        if volts is None and not pin.board.open and pin.board.name not in boards:
+            boards.add(pin.board.name)
+            out.append((pin.board.name, f'{pin.board.type}: logic level not recorded',
+                        f'add volts to {Path(pin.board.file).name} from the board\'s pinout'))
+        elif volts is not None and volts < 3.3:
+            out.append((pin_name, f'{volts:g} V logic', 'check what it drives switches at that level, else a '
+                        'level shifter'))
+    return out
+
+
 # Editing: pure changes of a raw pins.yaml mapping (the CLI and the screen share them; build() checks the result).
 
 def plain(value):
@@ -434,7 +557,7 @@ def parse(text):
 
 def assign(raw, name, at, kind):
     """RAW with pin NAME at AT as KIND (added, moved or re-kinded). Its settings stay while the kind does; its
-    timeout (not a kind setting) always stays."""
+    timeout and rest (not kind settings) always stay."""
     if kind not in KINDS:
         raise Error(f'unknown kind {kind!r}: one of {", ".join(KINDS)}')
     raw = plain(raw)
@@ -442,7 +565,7 @@ def assign(raw, name, at, kind):
     old = pins.get(name) or {}
     entry = {'at': at, 'kind': kind}
     entry.update({k: v for k, v in old.items()
-                  if k not in ('at', 'kind') and (old.get('kind') == kind or k == 'timeout')})
+                  if k not in ('at', 'kind') and (old.get('kind') == kind or k in ('timeout', 'rest'))})
     pins[name] = entry
     return raw
 

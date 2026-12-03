@@ -62,6 +62,8 @@ def eligible(pin_map, capability, moving=None, frequency=None):
         address = pin.board.spec(pin.pin).get(pin.kind.capability)
         if name != moving and isinstance(address, dict) and 'clock' in address and 'frequency' in pin.params:
             clocks[(pin.board.name, str(address['clock']))] = pin.params['frequency']
+    routed = {pinmap.controller_of(pin_map, pin.board.name, pin.pin) for name, pin in pin_map.pins.items()
+              if name != moving and pin.kind.capability == 'pwm'} - {None}
     out = set()
     for c in diagram.cells(pin_map):
         if c.pin is None:
@@ -69,6 +71,8 @@ def eligible(pin_map, capability, moving=None, frequency=None):
         elif (c.state == 'free' or (moving and c.name == moving)) and capability in c.capabilities:
             address = pin_map.boards[c.board].spec(c.pin).get(capability)
             clock = clocks.get((c.board, str(address.get('clock')))) if isinstance(address, dict) else None
+            if capability == 'pwm' and pinmap.controller_of(pin_map, c.board, c.pin) in routed:
+                continue                              # its controller drives another pad already
             if clock is None or frequency is None or clock == frequency:
                 out.add((c.board, c.pin))
     return out
@@ -83,11 +87,18 @@ def why(pin_map, spot):
     c = next((c for c in diagram.cells(pin_map) if (c.board, c.pin) == spot), None)
     if c is None or c.state == 'unknown':
         return 'not described in the board file yet'
+    if c.reserved:
+        return f'reserved: {c.reserved}'
     if c.state == 'fixed':
         return f'it is {c.label or "power or ground"}'
     if c.name:
         return f'{c.name} is wired there'
-    return f'it can do {", ".join(c.capabilities)} (or its clock runs another frequency)'
+    key = pinmap.controller_of(pin_map, c.board, c.pin) if 'pwm' in c.capabilities else None
+    user = next((n for n, p in pin_map.pins.items() if p.kind.capability == 'pwm' and key and
+                 pinmap.controller_of(pin_map, p.board.name, p.pin) == key), None)
+    if user:
+        return f'its pwm controller {key[1]} is routed to {pin_map.pins[user].at} ({user})'
+    return f'it can do {", ".join(c.capabilities) or "nothing"} (or its pwm clock runs another frequency)'
 
 
 def configure(raw, name, text):
@@ -255,8 +266,13 @@ class Screen:
         if c.pin is None:
             return f'{c.board}: any other pin id, any capability (a virtual board)'
         parts = [f'{c.at}', c.label or 'no label'] + ([f'can {", ".join(c.capabilities)}'] if c.capabilities else
-                                                       ['power or ground' if c.state == 'fixed' else
+                                                       [f'reserved: {c.reserved}' if c.reserved else
+                                                        'power or ground' if c.state == 'fixed' else
                                                         'not described in the board file'])
+        if c.capabilities and c.volts is not None:
+            parts.append(f'{c.volts:g} V')
+        parts += [f'pwm via overlay {c.route}'] * bool(c.route) + [f'also {"/".join(c.also)}'] * bool(c.also)
+        parts += [f'rests {c.rest}'] * bool(c.rest and c.capabilities) + [f'boot: {c.boot}'] * bool(c.boot)
         if c.note:
             parts.append(c.note)
         if c.name:
@@ -267,6 +283,8 @@ class Screen:
                 parts.append(f'group {group.name}' + (' (power)' if group.power == c.name else ''))
             who = self.holder(pin)
             parts.append(f'held by {who}' if who else 'free to test')
+            for _, problem, fix in sorted(pinmap.warnings(self.map, c.name), key=lambda w: w[0] != c.name)[:1]:
+                parts.append(f'look: {problem}; {fix}')
         return self.g['sep'].join(parts)
 
     # ---- moving ---------------------------------------------------------------------------------------------

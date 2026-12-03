@@ -41,6 +41,18 @@ anchors or merge keys) because a silently duplicated pin is a thruster on the wr
 | a board nobody described | `tether board scan --write TYPE` drafts it; `tether board blink` finds pins | a custom carrier board |
 | a new way to reach boards | one module in `tether/drivers/` (`line`, optional `check`, `scan`) | `serial` for a microcontroller |
 | a limit shared by pins | `clock:` in the pwm address; loading and the screen enforce one frequency | the Pico's PWM slices, a PCA9685 |
+| a PWM output routable to several pads | `controller:` and `route:` (the overlay) in each pad's pwm address; one pad at a time | an SBC's pwm7m0 / pwm7m1 |
+| a pad the OS or boot uses | `reserved: why` (drawn, never assigned), `boot: what driving it at power-on does` | a debug console, a boot-mode pin |
+| electrical facts | `volts` (board, header or pin), `also` (other functions), `rest` (the pad's level at reset) | 1.8 V banks, pads with pull-downs |
+
+Routing a controller to another pad is a boot-time change (a device-tree overlay on an SBC), so tether shows
+the route each pad needs and `tether check` names the overlay to enable; it never edits boot files. A
+microcontroller routes in firmware, so its pads need no route.
+
+`rest` is the safety question tether cannot answer alone: what a pin does between power-on and the moment a
+program claims it. A board file gives the pad's reset pull; a robot's pins.yaml gives its wiring (an external
+pull resistor). `tether check` flags every switch whose rest is unknown, floating, or away from its safe level,
+because a power switch that floats can switch thrusters on during boot.
 
 A board's layout is data (`dual`, `dip`, `single`, or explicit `rows`), so the screen draws a Pi header, a Pico's
 edge and a custom connector the same way, and only boards that describe a layout are drawn positionally; the

@@ -9,6 +9,8 @@ pins assigned on it and takes any other id.
 
 from dataclasses import dataclass
 
+from tether import pinmap
+
 GLYPHS = {True: {'assigned': '●', 'free': '○', 'fixed': '▪', 'unknown': '·', 'left': '›', 'right': '‹'},
           False: {'assigned': '@', 'free': 'o', 'fixed': '#', 'unknown': '.', 'left': '>', 'right': '<'}}
 LEGEND = {True: '● wired  ○ free  ▪ power/ground  · not described',
@@ -25,6 +27,12 @@ class Cell:
     kind: str = ''
     note: str = ''
     capabilities: tuple = ()
+    volts: float = None
+    route: str = ''       # the overlay that puts a routable pwm controller on this pad
+    also: tuple = ()      # the pad's other functions
+    reserved: str = ''
+    boot: str = ''
+    rest: str = ''
 
     @property
     def at(self):
@@ -38,8 +46,12 @@ def cell(pin_map, board, pin_id, holders=None):
     caps = tuple(board.capabilities(pin_id)) if spec else ()
     state = 'assigned' if name else 'unknown' if spec is None else 'free' if caps else 'fixed'
     label = str((spec or {}).get('label', '')) if not (board.open and pin_id not in board.pins) else ''
+    spec = spec or {}
+    pwm = spec.get('pwm') if isinstance(spec.get('pwm'), dict) else {}
+    rest = pin_map.pins[name].rest if name else str(spec.get('rest', ''))
     return Cell(board.name, pin_id, label, state, name, pin_map.pins[name].kind.name if name else '',
-                str((spec or {}).get('note', '')), caps)
+                str(spec.get('note', '')), caps, board.volts_of(pin_id), str(pwm.get('route', '')),
+                tuple(spec.get('also') or ()), str(spec.get('reserved', '')), str(spec.get('boot', '')), rest)
 
 
 def rows(pin_map):
@@ -108,6 +120,14 @@ def render(pin_map, cursor=None, eligible=None, utf=True):
         return [glyph, space, pin, space, label, space, kind, space, name, space, mark]
 
     indent = width['name'] + width['kind'] + width['label'] + width['pin'] + 6
+    header_volts, board = {}, None
+    for kind, value in table:
+        if kind == 'title':
+            board = value
+        elif kind == 'header' and board is not None:
+            rows_ = board.headers.get(value) or [(None, None)]
+            first = next((p for row in rows_ for p in row if p), None)
+            header_volts[value] = board.volts_of(first) if first else board.volts
     for kind, value in table:
         if kind == 'title':
             board = value
@@ -115,6 +135,9 @@ def render(pin_map, cursor=None, eligible=None, utf=True):
             lines.append([(f'{board.name}', 'title', None), (f'  {about}', 'header', None)])
         elif kind == 'header':
             lines.append([(' ' * (indent - len(value) - 1) + value, 'header', None)])
+            volts = header_volts.get(value)
+            if volts is not None:
+                lines[-1].append((f'   {volts:g} V logic', 'header', None))
         elif kind == 'pair':
             left, right = value
             lines.append(parts(left, 'left') + [(' ', '', None)] +
@@ -135,6 +158,9 @@ def text(pin_map, utf=True):
     out = [''.join(t for t, _, _ in line).rstrip() for line in render(pin_map, utf=utf)]
     out += [''] + [group_line(group) for group in pin_map.groups.values()]
     out.append(LEGEND[bool(utf)])
+    look = pinmap.warnings(pin_map)
+    if look:
+        out.append(f'{len(look)} to look at (rest levels, boot pins, logic levels): tether check')
     return '\n'.join(out)
 
 

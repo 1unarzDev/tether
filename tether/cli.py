@@ -46,8 +46,9 @@ def table(rows):
 
 def settings(pin):
     """The kind settings that differ from the kind's defaults, as KEY=VALUE."""
+    own = (pin.board.spec(pin.pin) or {}).get('rest', '')
     return ' '.join(f'{k}={v}' for k, v in pin.params.items() if pin.kind.defaults.get(k) != v) + \
-        (f' timeout={pin.timeout:g}' if pin.timeout else '')
+        (f' timeout={pin.timeout:g}' if pin.timeout else '') + (f' rest={pin.rest}' if pin.rest != own else '')
 
 
 def show_list(pins):
@@ -64,16 +65,23 @@ def show_board(pins, only=None):
     for name, board in pins.boards.items():
         if only and name != only:
             continue
-        print(f'{name}: {board.type} ({board.driver}{", " + board.header if board.header else ""})  {board.file}')
+        print(f'{name}: {board.title} ({board.driver}{", " + board.header if board.header else ""})  {board.file}')
         if board.open:
             print('  any pin id, any capability')
-        rows = [('PIN', 'LABEL', 'CAN', 'ASSIGNED')]
-        for pin_id in board.pins:
-            rows.append((pin_id, board.pins[pin_id].get('label', ''), ','.join(board.capabilities(pin_id)) or '-',
-                         assigned.get(f'{name}/{pin_id}', '')))
+        rows = [('PIN', 'LABEL', 'CAN', 'VOLTS', 'ASSIGNED', 'ALSO / NOTES')]
+        for pin_id, spec in board.pins.items():
+            pwm = spec.get('pwm') if isinstance(spec.get('pwm'), dict) else {}
+            notes = list(spec.get('also') or []) + [f'{k}: {v}' for k, v in (
+                ('pwm via', pwm.get('route')), ('reserved', spec.get('reserved')), ('boot', spec.get('boot')),
+                ('note', spec.get('note'))) if v]
+            volts = board.volts_of(pin_id)
+            rows.append((pin_id, spec.get('label', ''), ','.join(board.capabilities(pin_id)) or '-',
+                         '' if volts is None or not board.capabilities(pin_id) else f'{volts:g}',
+                         assigned.get(f'{name}/{pin_id}', ''),
+                         ', '.join(notes)))
         for at, pin_name in assigned.items():
             if at.startswith(name + '/') and at.split('/', 1)[1] not in board.pins:
-                rows.append((at.split('/', 1)[1], '', '', pin_name))
+                rows.append((at.split('/', 1)[1], '', '', '', pin_name, ''))
         if len(rows) > 1:
             print('  ' + table(rows).replace('\n', '\n  '))
 
@@ -234,7 +242,7 @@ def test(pins, name, value=None, seconds=None):
 
 
 def check(pins):
-    """Every pin: reachable, who holds it, and for a problem the fix."""
+    """Every pin: reachable, who holds it, and for a problem the fix; then what deserves a look (warnings)."""
     bad = 0
     rows = [('NAME', 'AT', 'STATE', 'FIX')]
     for name, pin in pins.pins.items():
@@ -243,13 +251,16 @@ def check(pins):
             problem, fix = module.check(pin.address, pin.kind.capability) if hasattr(module, 'check') else ('', '')
         except ValueError as error:
             problem, fix = str(error), f'a driver for {pin.board.type} boards'
-        note = str(pin.board.spec(pin.pin).get('note', ''))
-        if problem and note and 'overlay' in fix:
-            fix = f'enable {note}, then reboot'
+        route = pin.address.get('route') if isinstance(pin.address, dict) else None
+        if problem and route and 'overlay' in fix:
+            fix = f'enable overlay {route}, then reboot'
         who = claim.holder(pin)
         bad += bool(problem)
         rows.append((name, pin.at, problem or (f'held by {who}' if who else 'ok, free'), fix))
     print(table(rows))
+    notes = pinmap.warnings(pins)
+    if notes:
+        print('\n' + table([('LOOK AT', 'WHY', 'FIX')] + notes))
     return 1 if bad else 0
 
 

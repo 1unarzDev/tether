@@ -461,7 +461,8 @@ def test_cli_set_unset_list_board_and_access(tmp_path, monkeypatch, capsys):
     assert 'power' not in (tmp_path / 'pins.yaml').read_text()
     assert cli.main(['board']) == 0
     board = capsys.readouterr().out
-    assert '9    EN     gpio  gun' in board and '10   GND    -' in board
+    assert ['9', 'EN', 'gpio', 'gun'] in [line.split() for line in board.split('\n')]
+    assert ['10', 'GND', '-'] in [line.split() for line in board.split('\n')]
     assert cli.main(['access', 'list']) == 0
     lines = capsys.readouterr().out.split('\n')
     assert f'pwm {chips[0]} 0' in lines and 'gpio /dev/gpiochip5' in lines
@@ -533,3 +534,63 @@ def test_scan_drafts_a_board_file_that_loads(tmp_path):
     (tmp_path / 'boards' / 'new.yaml').write_text(cli.draft(found, 'New Board'))
     (tmp_path / 'pins.yaml').write_text('boards: {main: {type: new}}\npins:\n  a: {at: main/pwm1, kind: esc}\n')
     assert pinmap.load(tmp_path / 'pins.yaml').pins['a'].address['channel'] == 1
+
+
+# Pin electrics: routing, reserved pads, logic levels, rest and boot
+
+ROUTED = """driver: virtual
+volts: 3.3
+headers:
+  H: {layout: dual, count: 6, volts: 1.8}
+pins:
+  '1': {label: A, pwm: {controller: pwm7, route: pwm7m0}}
+  '2': {label: B, pwm: {controller: pwm7, route: pwm7m1}, gpio: {line: 2}}
+  '3': {label: C, also: [uart2_tx], reserved: the debug console, gpio: {line: 3}}
+  '4': {label: D, volts: 3.3, boot: high at power-on selects recovery, gpio: {line: 4}}
+  '5': {label: E, rest: floating, gpio: {line: 5}}
+  '9': {label: F, gpio: {line: 9}}
+"""
+
+
+def routed_map(tmp_path, pins):
+    (tmp_path / 'boards').mkdir(exist_ok=True)
+    (tmp_path / 'boards' / 'routed.yaml').write_text(ROUTED)
+    (tmp_path / 'pins.yaml').write_text('boards: {m: {type: routed}}\npins:\n' + pins)
+    return pinmap.load(tmp_path / 'pins.yaml')
+
+
+def test_a_routable_pwm_controller_drives_one_pad(tmp_path):
+    from tether import screen
+    with pytest.raises(pinmap.Error, match='both need pwm7 channel 0 .*pwm7m0 and pwm7m1.* one pad at a time'):
+        routed_map(tmp_path, '  a: {at: m/1, kind: esc}\n  b: {at: m/2, kind: esc}\n')
+    pins = routed_map(tmp_path, '  a: {at: m/1, kind: esc}\n')
+    assert ('m', '2') not in screen.eligible(pins, 'pwm', frequency=50.0)
+    assert ('m', '2') in screen.eligible(pins, 'pwm', moving='a', frequency=50.0)      # a may move there
+    assert screen.why(pins, ('m', '2')) == 'its pwm controller pwm7 is routed to m/1 (a)'
+
+
+def test_a_reserved_pad_is_drawn_but_never_assigned(tmp_path):
+    from tether import screen
+    with pytest.raises(pinmap.Error, match='m/3 is reserved: the debug console'):
+        routed_map(tmp_path, '  x: {at: m/3, kind: switch}\n')
+    pins = routed_map(tmp_path, '')
+    assert ('m', '3') not in screen.eligible(pins, 'gpio') and 'reserved' in screen.why(pins, ('m', '3'))
+
+
+def test_logic_level_comes_from_the_pin_then_its_header_then_the_board(tmp_path):
+    board = routed_map(tmp_path, '').boards['m']
+    assert (board.volts_of('4'), board.volts_of('5'), board.volts_of('99')) == (3.3, 1.8, 3.3)
+
+
+def test_warnings_ask_for_a_safe_rest_level_and_flag_boot_pins_and_low_logic(tmp_path):
+    pins = routed_map(tmp_path, '  gun: {at: m/5, kind: switch}\n  lamp: {at: m/9, kind: switch}\n'
+                                '  pump: {at: m/4, kind: switch, rest: high}\n'
+                                '  valve: {at: m/2, kind: switch, active: low, rest: high}\n'
+                                'groups:\n  g: {pins: [lamp], power: gun}\n')
+    found = {(name, why) for name, why, _ in pinmap.warnings(pins)}
+    assert ('gun', 'floats until a program claims it (powers g); it may switch on at boot') in found
+    assert ('lamp', 'nothing records what holds it before a program claims it') in found
+    assert ('pump', 'rests high = on until a program claims it') in found
+    assert ('pump', 'boot pin: high at power-on selects recovery') in found
+    assert ('gun', '1.8 V logic') in found and ('lamp', '1.8 V logic') not in found   # 9 is off the header
+    assert not any(n == 'valve' and 'rests' in w for n, w in found)

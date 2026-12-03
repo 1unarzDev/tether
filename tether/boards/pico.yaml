@@ -1,48 +1,50 @@
 # Raspberry Pi Pico (RP2040; the Pico W has the same pins), 40 edge pins numbered down the left and up the right.
 # Every GPn does pwm, gpio and pixel (PIO); GP26-GP28 also read analog. Two pins share each PWM slice's clock
 # (slice n: GP2n, GP2n+1 and the pins 16 above them), so pins on one slice run at one frequency.
+# Every GPn resets with its pad's pull-down on (rest: low) until firmware drives it.
 # It is reached over USB serial by the serial driver; the board entry in pins.yaml names the port, e.g.
 #   io: {type: pico, port: /dev/serial/by-id/usb-Raspberry_Pi_Pico_...}
 title: Raspberry Pi Pico
+volts: 3.3                      # not 5 V tolerant; ADC pins read 0-3.3 V
 match: [Raspberry_Pi_Pico, MicroPython_Board]   # its USB serial name (/dev/serial/by-id), SDK or MicroPython
 driver: serial
 headers:
   edge: {layout: dip, count: 40}
 pins:
-  '1': {label: GP0, pwm: {slice: 0, channel: a, clock: slice0}, gpio: {line: 0}, pixel: {line: 0}}
-  '2': {label: GP1, pwm: {slice: 0, channel: b, clock: slice0}, gpio: {line: 1}, pixel: {line: 1}}
+  '1': {label: GP0, rest: low, also: [uart0_tx, i2c0_sda, spi0_rx], pwm: {slice: 0, channel: a, clock: slice0}, gpio: {line: 0}, pixel: {line: 0}}
+  '2': {label: GP1, rest: low, also: [uart0_rx, i2c0_scl, spi0_cs], pwm: {slice: 0, channel: b, clock: slice0}, gpio: {line: 1}, pixel: {line: 1}}
   '3': {label: GND}
-  '4': {label: GP2, pwm: {slice: 1, channel: a, clock: slice1}, gpio: {line: 2}, pixel: {line: 2}}
-  '5': {label: GP3, pwm: {slice: 1, channel: b, clock: slice1}, gpio: {line: 3}, pixel: {line: 3}}
-  '6': {label: GP4, pwm: {slice: 2, channel: a, clock: slice2}, gpio: {line: 4}, pixel: {line: 4}}
-  '7': {label: GP5, pwm: {slice: 2, channel: b, clock: slice2}, gpio: {line: 5}, pixel: {line: 5}}
+  '4': {label: GP2, rest: low, also: [i2c1_sda, spi0_sck], pwm: {slice: 1, channel: a, clock: slice1}, gpio: {line: 2}, pixel: {line: 2}}
+  '5': {label: GP3, rest: low, also: [i2c1_scl, spi0_tx], pwm: {slice: 1, channel: b, clock: slice1}, gpio: {line: 3}, pixel: {line: 3}}
+  '6': {label: GP4, rest: low, also: [uart1_tx, i2c0_sda, spi0_rx], pwm: {slice: 2, channel: a, clock: slice2}, gpio: {line: 4}, pixel: {line: 4}}
+  '7': {label: GP5, rest: low, also: [uart1_rx, i2c0_scl, spi0_cs], pwm: {slice: 2, channel: b, clock: slice2}, gpio: {line: 5}, pixel: {line: 5}}
   '8': {label: GND}
-  '9': {label: GP6, pwm: {slice: 3, channel: a, clock: slice3}, gpio: {line: 6}, pixel: {line: 6}}
-  '10': {label: GP7, pwm: {slice: 3, channel: b, clock: slice3}, gpio: {line: 7}, pixel: {line: 7}}
-  '11': {label: GP8, pwm: {slice: 4, channel: a, clock: slice4}, gpio: {line: 8}, pixel: {line: 8}}
-  '12': {label: GP9, pwm: {slice: 4, channel: b, clock: slice4}, gpio: {line: 9}, pixel: {line: 9}}
+  '9': {label: GP6, rest: low, also: [i2c1_sda, spi0_sck], pwm: {slice: 3, channel: a, clock: slice3}, gpio: {line: 6}, pixel: {line: 6}}
+  '10': {label: GP7, rest: low, also: [i2c1_scl, spi0_tx], pwm: {slice: 3, channel: b, clock: slice3}, gpio: {line: 7}, pixel: {line: 7}}
+  '11': {label: GP8, rest: low, also: [uart1_tx, i2c0_sda, spi1_rx], pwm: {slice: 4, channel: a, clock: slice4}, gpio: {line: 8}, pixel: {line: 8}}
+  '12': {label: GP9, rest: low, also: [uart1_rx, i2c0_scl, spi1_cs], pwm: {slice: 4, channel: b, clock: slice4}, gpio: {line: 9}, pixel: {line: 9}}
   '13': {label: GND}
-  '14': {label: GP10, pwm: {slice: 5, channel: a, clock: slice5}, gpio: {line: 10}, pixel: {line: 10}}
-  '15': {label: GP11, pwm: {slice: 5, channel: b, clock: slice5}, gpio: {line: 11}, pixel: {line: 11}}
-  '16': {label: GP12, pwm: {slice: 6, channel: a, clock: slice6}, gpio: {line: 12}, pixel: {line: 12}}
-  '17': {label: GP13, pwm: {slice: 6, channel: b, clock: slice6}, gpio: {line: 13}, pixel: {line: 13}}
+  '14': {label: GP10, rest: low, also: [i2c1_sda, spi1_sck], pwm: {slice: 5, channel: a, clock: slice5}, gpio: {line: 10}, pixel: {line: 10}}
+  '15': {label: GP11, rest: low, also: [i2c1_scl, spi1_tx], pwm: {slice: 5, channel: b, clock: slice5}, gpio: {line: 11}, pixel: {line: 11}}
+  '16': {label: GP12, rest: low, also: [uart0_tx, i2c0_sda, spi1_rx], pwm: {slice: 6, channel: a, clock: slice6}, gpio: {line: 12}, pixel: {line: 12}}
+  '17': {label: GP13, rest: low, also: [uart0_rx, i2c0_scl, spi1_cs], pwm: {slice: 6, channel: b, clock: slice6}, gpio: {line: 13}, pixel: {line: 13}}
   '18': {label: GND}
-  '19': {label: GP14, pwm: {slice: 7, channel: a, clock: slice7}, gpio: {line: 14}, pixel: {line: 14}}
-  '20': {label: GP15, pwm: {slice: 7, channel: b, clock: slice7}, gpio: {line: 15}, pixel: {line: 15}}
-  '21': {label: GP16, pwm: {slice: 0, channel: a, clock: slice0}, gpio: {line: 16}, pixel: {line: 16}}
-  '22': {label: GP17, pwm: {slice: 0, channel: b, clock: slice0}, gpio: {line: 17}, pixel: {line: 17}}
+  '19': {label: GP14, rest: low, also: [i2c1_sda, spi1_sck], pwm: {slice: 7, channel: a, clock: slice7}, gpio: {line: 14}, pixel: {line: 14}}
+  '20': {label: GP15, rest: low, also: [i2c1_scl, spi1_tx], pwm: {slice: 7, channel: b, clock: slice7}, gpio: {line: 15}, pixel: {line: 15}}
+  '21': {label: GP16, rest: low, also: [uart0_tx, i2c0_sda, spi0_rx], pwm: {slice: 0, channel: a, clock: slice0}, gpio: {line: 16}, pixel: {line: 16}}
+  '22': {label: GP17, rest: low, also: [uart0_rx, i2c0_scl, spi0_cs], pwm: {slice: 0, channel: b, clock: slice0}, gpio: {line: 17}, pixel: {line: 17}}
   '23': {label: GND}
-  '24': {label: GP18, pwm: {slice: 1, channel: a, clock: slice1}, gpio: {line: 18}, pixel: {line: 18}}
-  '25': {label: GP19, pwm: {slice: 1, channel: b, clock: slice1}, gpio: {line: 19}, pixel: {line: 19}}
-  '26': {label: GP20, pwm: {slice: 2, channel: a, clock: slice2}, gpio: {line: 20}, pixel: {line: 20}}
-  '27': {label: GP21, pwm: {slice: 2, channel: b, clock: slice2}, gpio: {line: 21}, pixel: {line: 21}}
+  '24': {label: GP18, rest: low, also: [i2c1_sda, spi0_sck], pwm: {slice: 1, channel: a, clock: slice1}, gpio: {line: 18}, pixel: {line: 18}}
+  '25': {label: GP19, rest: low, also: [i2c1_scl, spi0_tx], pwm: {slice: 1, channel: b, clock: slice1}, gpio: {line: 19}, pixel: {line: 19}}
+  '26': {label: GP20, rest: low, also: [i2c0_sda, spi0_rx], pwm: {slice: 2, channel: a, clock: slice2}, gpio: {line: 20}, pixel: {line: 20}}
+  '27': {label: GP21, rest: low, also: [i2c0_scl, spi0_cs], pwm: {slice: 2, channel: b, clock: slice2}, gpio: {line: 21}, pixel: {line: 21}}
   '28': {label: GND}
-  '29': {label: GP22, pwm: {slice: 3, channel: a, clock: slice3}, gpio: {line: 22}, pixel: {line: 22}}
-  '30': {label: RUN}
-  '31': {label: GP26, pwm: {slice: 5, channel: a, clock: slice5}, gpio: {line: 26}, pixel: {line: 26}, adc: {channel: 0}}
-  '32': {label: GP27, pwm: {slice: 5, channel: b, clock: slice5}, gpio: {line: 27}, pixel: {line: 27}, adc: {channel: 1}}
+  '29': {label: GP22, rest: low, also: [i2c1_sda, spi0_sck], pwm: {slice: 3, channel: a, clock: slice3}, gpio: {line: 22}, pixel: {line: 22}}
+  '30': {label: RUN, reserved: pulled low it resets the Pico}
+  '31': {label: GP26, rest: low, also: [i2c1_sda, spi1_sck], pwm: {slice: 5, channel: a, clock: slice5}, gpio: {line: 26}, pixel: {line: 26}, adc: {channel: 0}}
+  '32': {label: GP27, rest: low, also: [i2c1_scl, spi1_tx], pwm: {slice: 5, channel: b, clock: slice5}, gpio: {line: 27}, pixel: {line: 27}, adc: {channel: 1}}
   '33': {label: AGND}
-  '34': {label: GP28, pwm: {slice: 6, channel: a, clock: slice6}, gpio: {line: 28}, pixel: {line: 28}, adc: {channel: 2}}
+  '34': {label: GP28, rest: low, also: [i2c0_sda, spi1_rx], pwm: {slice: 6, channel: a, clock: slice6}, gpio: {line: 28}, pixel: {line: 28}, adc: {channel: 2}}
   '35': {label: ADC_VREF}
   '36': {label: 3V3}
   '37': {label: 3V3_EN}
