@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>tether</name>
+  <version>0.0.0</version>
+  <description>Named hardware pins: one YAML pin map over board files and drivers, a ROS bridge and a TUI</description>
+  <maintainer email="lunarzdev@outlook.com">1unarzDev</maintainer>
+  <license>GPL-3.0</license>
+
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-libgpiod</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

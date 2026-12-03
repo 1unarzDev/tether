@@ -1,0 +1,74 @@
+# Commands this package provides, for astro's help browser and verbs (`astro NAME [args]`); any tool that reads
+# this schema can show them.
+package: tether
+summary: The robot's named pins - see them, assign them to physical pins, test them and drive them from ROS.
+commands:
+  - name: tether
+    interactive: true
+    run: ros2 run tether tether
+    summary: See every named pin of the robot (thrusters, power switches, servos, lights) and assign them on a screen.
+    notes: Arrows pick a pin, Enter moves it to another physical pin, s saves the robot's own pin map layer.
+    details: >-
+      The pin map is the pins.yaml layers in $TETHER_MAP, root first (boards, pins, groups), over board files in a
+      boards/ beside any layer (tether/pinmap.py). Without a terminal it prints the list.
+
+  - name: tether list
+    run: ros2 run tether tether list
+    summary: List every named pin, where it is wired, what kind it is and which program holds it right now.
+
+  - name: tether board
+    run: ros2 run tether tether board
+    summary: Show each board's physical pins, what each one can do and which named pin uses it.
+    params:
+      - {name: board, required: false, description: 'Only this board of the pin map, e.g. main; empty shows every board.', free: a board name of the pin map}
+
+  - name: tether set
+    run: ros2 run tether tether set
+    summary: Assign a named pin to a physical pin with a kind (esc, servo, switch, pwm, pixel), or move it.
+    notes: It refuses a pin that cannot do that kind and names what the pin can do.
+    params:
+      - {name: name, description: 'The pin name, which is also its ROS topic /pins/NAME, e.g. water_gun.', free: a new name}
+      - {name: at, description: 'Where it is wired, as BOARD/PIN from astro tether board, e.g. main/13.', free: a board pin}
+      - {name: kind, choices: [esc, servo, switch, pwm, pixel], description: 'What the pin drives: esc, servo, switch (on/off), pwm (duty) or pixel (LEDs).'}
+      - {name: settings, type: list, required: false, description: 'Kind settings that differ from the defaults, e.g. active=low timeout=0.5.'}
+    examples:
+      - astro tether set water_gun main/16 switch timeout=1.0
+
+  - name: tether unset
+    run: ros2 run tether tether unset
+    summary: Remove a named pin from the robot's pin map (and from its group).
+    params:
+      - {name: name, description: 'The pin to remove, as listed by astro tether list, e.g. water_gun.', free: a pin name}
+
+  - name: tether test
+    interactive: true
+    run: ros2 run tether tether test
+    summary: Hold one pin (or a whole group, powered at rest) at a value for a while, then put it back to safe.
+    notes: It refuses a pin another program holds; astro tether free stops that program first.
+    params:
+      - {name: name, description: 'The pin or group to hold, e.g. water_gun or thrusters.', free: a pin name}
+      - {name: value, required: false, description: 'The value in the pin''s units: on/off, microseconds or duty, e.g. on or 1550.', free: depends on the kind}
+      - {name: seconds, type: float, required: false, description: 'How long to hold it, e.g. 2; empty holds until Enter.'}
+
+  - name: tether check
+    run: ros2 run tether tether check
+    summary: Check that every pin is reachable on this computer and see which program holds each one.
+
+  - name: tether free
+    run: ros2 run tether tether free
+    summary: Stop the programs holding pins, so the pins go back to safe and can be used again.
+    params:
+      - {name: names, type: list, required: false, description: 'Only these pins, e.g. thruster_fl power; empty frees every pin.'}
+
+  - name: tether access
+    level: setup
+    run: ros2 run tether tether access install
+    summary: One-time setup on a robot computer so its programs can use the pins without root; run it again after wiring changes.
+    details: Installs tether-access.service, which exports the PWM channels and opens the GPIO banks of the pin map at boot.
+
+  - name: tether node
+    run: ros2 run tether tether_node
+    summary: Drive every pin that has no program of its own from ROS topics, one topic per pin.
+    details: >-
+      /pins/NAME (std_msgs/Float64 in the pin's units; UInt8MultiArray for pixels), /pins/state (JointState),
+      /pins/safe (Trigger). A pin's timeout sends it safe without commands.

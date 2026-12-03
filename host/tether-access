@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Boot-time access to the robot's linux pins, so the pin owners run without root. One line per pin in
+# $TETHER_ACCESS (written by `tether access install` from the pin map):
+#   pwm GLOB CHANNEL   export the channel of the one PWM controller GLOB matches; make its files writable
+#   gpio BANK          make the GPIO character device of BANK (a label, or /dev/gpiochipN) writable
+set -euo pipefail
+readonly LIST=${TETHER_ACCESS:-/usr/local/share/tether/access.list}
+
+gpio_device() {
+    local selector=$1 label directory matches=()
+    if [[ ! $selector =~ ^/dev/gpiochip[0-9]+$ ]]; then
+        for label in /sys/bus/gpio/devices/gpiochip*/label; do
+            [[ -f $label && "$(<"$label")" == "$selector" ]] || continue
+            directory=${label%/label}
+            matches+=("/dev/${directory##*/}")
+        done
+        [[ ${#matches[@]} -eq 1 ]] || { echo "Expected one GPIO bank $selector, found ${#matches[@]}" >&2; return 1; }
+        selector=${matches[0]}
+    fi
+    [[ -c $selector ]] || { echo "Missing GPIO device $selector" >&2; return 1; }
+    echo "$selector"
+}
+
+while read -r type a b; do
+    case $type in
+        pwm)
+            # shellcheck disable=SC2206  # the glob must expand
+            chips=($a)
+            [[ ${#chips[@]} -eq 1 && -d ${chips[0]} ]] || { echo "Expected one PWM controller for $a" >&2; exit 1; }
+            pwm="${chips[0]}/pwm$b"
+            if [[ ! -d $pwm ]]; then
+                printf '%s' "$b" > "${chips[0]}/export"
+                for _ in {1..100}; do [[ -d $pwm ]] && break; sleep 0.01; done
+            fi
+            [[ -d $pwm ]] || { echo "Failed to export $pwm" >&2; exit 1; }
+            chmod 0666 "${chips[0]}/export" "${chips[0]}/unexport" \
+                "$pwm/enable" "$pwm/period" "$pwm/duty_cycle" "$pwm/polarity" ;;
+        gpio) chmod 0666 "$(gpio_device "$a")" ;;
+        ''|'#'*) ;;
+        *) echo "Unknown access line: $type $a $b" >&2; exit 1 ;;
+    esac
+done < "$LIST"

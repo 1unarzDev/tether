@@ -1,0 +1,12 @@
+[Unit]
+Description=Prepare access to the robot's linux pins (tether)
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/tether-access
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

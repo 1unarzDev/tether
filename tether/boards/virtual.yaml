@@ -1,0 +1,5 @@
+# A board with no hardware: any pin id, any capability, values held in memory (tether/drivers/virtual.py).
+# A simulator layer puts its boards on this type and keeps the robot's pin map, so the same names reach
+# /pins/state with the values real pins would hold.
+driver: virtual
+open: true
