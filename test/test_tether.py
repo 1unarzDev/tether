@@ -468,6 +468,22 @@ def test_cli_set_unset_list_board_and_access(tmp_path, monkeypatch, capsys):
     assert f'pwm {chips[0]} 0' in lines and 'gpio /dev/gpiochip5' in lines
 
 
+
+@pytest.mark.parametrize('args, lines', [
+    (['list', '--choices'], ['out1\tesc at main/1, group drive', 'power\tswitch at main/9, group drive']),
+    (['list', '--choices', '--groups'], ['drive\tgroup of out1, out2, out3, out4, power power']),
+    (['board', '--choices'], ['main\ttest-board (linux)']),
+    (['board', '--choices', '--kind', 'switch'], []),                          # 9 is the only gpio pin, taken
+    (['board', '--choices', '--kind', 'switch', '--moving', 'power'], ['main/9\tEN, can gpio, power is here now']),
+])
+def test_cli_choices_are_one_value_tab_about_per_line(tmp_path, monkeypatch, capsys, args, lines):
+    from tether import cli
+    four(tmp_path, power=True)
+    monkeypatch.setenv('TETHER_MAP', str(tmp_path / 'pins.yaml'))
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert set(lines) <= set(out) and all('\t' in line for line in out) and bool(out) == bool(lines)
+
 def test_cli_test_holds_then_releases_safe(tmp_path, monkeypatch, capsys):
     from tether import cli
     chips, _ = four(tmp_path)

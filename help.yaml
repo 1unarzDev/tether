@@ -57,15 +57,15 @@ commands:
     run: ros2 run tether tether board
     summary: Show each board's physical pins, what each one can do and which named pin uses it.
     params:
-      - {name: board, required: false, description: 'Only this board of the pin map, e.g. main; empty shows every board.', free: a board name of the pin map}
+      - {name: board, required: false, choices_from: 'ros2 run tether tether board --choices', description: 'Only this board of the pin map, e.g. main; empty shows every board.'}
 
   - name: tether set
     run: ros2 run tether tether set
     summary: Assign a named pin to a physical pin with a kind (esc, servo, switch, pwm, pixel), or move it.
-    notes: It refuses a pin that cannot do that kind and names what the pin can do.
+    notes: Without arguments it offers a pin to move or a new name, the kind, then only the pins that fit. It refuses a pin that cannot do that kind and names what the pin can do.
     params:
-      - {name: name, description: 'The pin name, which is also its ROS topic /pins/NAME, e.g. water_gun.', free: a new name}
-      - {name: at, description: 'Where it is wired, as BOARD/PIN from astro tether board, e.g. main/13.', free: a board pin}
+      - {name: name, choices_from: 'ros2 run tether tether list --choices', free: a new name, description: 'The pin name, which is also its ROS topic /pins/NAME: an existing pin to move, or a new one, e.g. water_gun.'}
+      - {name: at, choices_from: 'ros2 run tether tether board --choices --kind {kind} --moving {name}', description: 'Where it is wired, as BOARD/PIN: only the free pins that can drive the kind are offered, e.g. main/13.'}
       - {name: kind, choices: [esc, servo, switch, pwm, pixel], description: 'What the pin drives: esc, servo, switch (on/off), pwm (duty) or pixel (LEDs).'}
       - {name: settings, type: list, required: false, description: 'Kind settings that differ from the defaults, e.g. active=low timeout=0.5.'}
     examples:
@@ -75,7 +75,7 @@ commands:
     run: ros2 run tether tether unset
     summary: Remove a named pin from the robot's pin map (and from its group).
     params:
-      - {name: name, description: 'The pin to remove, as listed by astro tether list, e.g. water_gun.', free: a pin name}
+      - {name: name, choices_from: 'ros2 run tether tether list --choices', description: 'The pin to remove, as listed by astro tether list, e.g. water_gun.'}
 
   - name: tether test
     interactive: true
@@ -83,7 +83,7 @@ commands:
     summary: Hold one pin (or a whole group, powered at rest) at a value for a while, then put it back to safe.
     notes: It refuses a pin another program holds; astro tether free stops that program first.
     params:
-      - {name: name, description: 'The pin or group to hold, e.g. water_gun or thrusters.', free: a pin name}
+      - {name: name, choices_from: 'ros2 run tether tether list --choices --groups', description: 'The pin or group to hold, e.g. water_gun or thrusters.'}
       - {name: value, required: false, description: 'The value in the pin''s units: on/off, microseconds or duty, e.g. on or 1550.', free: depends on the kind}
       - {name: seconds, type: float, required: false, description: 'How long to hold it, e.g. 2; empty holds until Enter.'}
 
@@ -95,7 +95,7 @@ commands:
     run: ros2 run tether tether free
     summary: Stop the programs holding pins, so the pins go back to safe and can be used again.
     params:
-      - {name: names, type: list, required: false, description: 'Only these pins, e.g. thruster_fl power; empty frees every pin.'}
+      - {name: names, type: list, required: false, choices_from: 'ros2 run tether tether list --choices', description: 'Only these pins, e.g. thruster_fl power; empty frees every pin.'}
 
   - name: tether access
     level: setup

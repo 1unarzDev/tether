@@ -13,6 +13,11 @@
                                  --write drafts boards/TYPE.yaml beside the pin map to finish by hand
   tether board blink BANK LINE   toggle one GPIO line until Enter, to find its header pin (bench only)
   tether list                    every pin: where, what kind, who holds it, its settings
+  tether list --choices [--groups]
+                                 NAME<TAB>kind at BOARD/PIN per pin (and group), for a picker
+  tether board --choices [--kind KIND [--moving NAME]]
+                                 the boards as NAME<TAB>title; with KIND, BOARD/PIN<TAB>what it is, only the
+                                 free pins a KIND can go on (and where pin NAME is now), for a picker
   tether set NAME BOARD/PIN KIND [KEY=VALUE ...]
                                  assign (or move, or re-kind) a pin; KEY=VALUE are kind settings
   tether unset NAME              remove a pin (and from its group)
@@ -84,6 +89,37 @@ def show_board(pins, only=None):
                 rows.append((at.split('/', 1)[1], '', '', '', pin_name, ''))
         if len(rows) > 1:
             print('  ' + table(rows).replace('\n', '\n  '))
+
+
+def pin_choices(pins, groups=False):
+    """[(name, about)] of every pin (GROUPS: and group), for a picker."""
+    out = []
+    for name, pin in pins.pins.items():
+        group = pins.group_of(name)
+        out.append((name, f'{pin.kind.name} at {pin.at}' + (f', group {group.name}' if group else '')))
+    if groups:
+        out += [(name, f'group of {", ".join(group.pins)}' + (f', power {group.power}' if group.power else ''))
+                for name, group in pins.groups.items()]
+    return out
+
+
+def board_choices(pins, kind=None, moving=None):
+    """[(value, about)] for a picker: the boards; with KIND, the BOARD/PIN a KIND pin can go on (free and able,
+    as the pin screen offers them, and where MOVING is now), with label, capabilities and logic level."""
+    if kind is None:
+        return [(name, f'{board.title} ({board.driver})') for name, board in pins.boards.items()]
+    from tether import screen
+    from tether.kinds import KINDS
+    params = pins.pins[moving].params if moving in pins.pins else None
+    fits = screen.eligible(pins, KINDS[kind].capability, moving=moving, frequency=screen.frequency(kind, params))
+    out = []
+    for c in diagram.cells(pins):
+        if c.pin is None or (c.board, c.pin) not in fits:
+            continue
+        about = [c.label or 'no label', 'can ' + ','.join(c.capabilities),
+                 '' if c.volts is None else f'{c.volts:g} V', c.name and f'{c.name} is here now', c.note]
+        out.append((c.at, ', '.join(filter(None, about))))
+    return out
 
 
 def show_boards(files):
@@ -363,6 +399,12 @@ def main(argv=None):
             verb = 'show'
         if verb == 'show' and not args:
             print(diagram.text(pins, utf=_utf()))
+        elif verb in ('list', 'board') and args[:1] == ['--choices']:
+            options = dict(zip(args[1::2], args[2::2]))
+            rows = pin_choices(pins, '--groups' in args) if verb == 'list' else \
+                board_choices(pins, options.get('--kind'), options.get('--moving'))
+            for value, about in rows:
+                print(f'{value}\t{about}')
         elif verb == 'list':
             show_list(pins)
         elif verb == 'board' and len(args) <= 1:
