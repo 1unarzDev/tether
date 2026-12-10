@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -610,3 +611,24 @@ def test_warnings_ask_for_a_safe_rest_level_and_flag_boot_pins_and_low_logic(tmp
     assert ('pump', 'boot pin: high at power-on selects recovery') in found
     assert ('gun', '1.8 V logic') in found and ('lamp', '1.8 V logic') not in found   # 9 is off the header
     assert not any(n == 'valve' and 'rests' in w for n, w in found)
+
+
+def test_a_virtual_board_is_shared_by_every_program_on_the_host(tmp_path, monkeypatch):
+    """What one program puts on a virtual pin another reads (a sim's relay); claims stay exclusive."""
+    (tmp_path / 'pins.yaml').write_text('boards: {main: {type: virtual}}\npins:\n  out1: {at: main/1, kind: esc}\n')
+    monkeypatch.setenv('TETHER_MAP', str(tmp_path / 'pins.yaml'))
+    pins = pinmap.load()
+    assert virtual.peek('main/1') is None
+    held = claim.claim(pins, ['out1'])
+    held['out1'].write(1600)
+    other = subprocess.run([sys.executable, '-c', 'from tether.drivers import virtual; r = virtual.peek("main/1");'
+                            'print(r["value"], r["held"], r["name"])'],
+                           capture_output=True, text=True, check=True,
+                           cwd=Path(__file__).resolve().parents[1])
+    assert other.stdout.split() == ['(20000000,', '1600000)', 'True', 'out1']
+    second = subprocess.run([sys.executable, '-c', 'from tether import claim, pinmap; claim.claim(pinmap.load(), ["out1"])'],
+                            capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1])
+    assert second.returncode and 'held by' in second.stderr
+    held.close()
+    record = virtual.peek('main/1')
+    assert record['value'] == (20_000_000, 1_500_000) and record['held'] is False    # safe, then released

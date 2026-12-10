@@ -80,6 +80,7 @@ commands:
   - name: tether test
     interactive: true
     run: ros2 run tether tether test
+    host: boat_computer      # where the pins are (the sim: its container, beside the drive node and the relay)
     summary: Hold one pin (or a whole group, powered at rest) at a value for a while, then put it back to safe.
     notes: It refuses a pin another program holds; astro tether free stops that program first.
     params:
@@ -93,6 +94,7 @@ commands:
 
   - name: tether free
     run: ros2 run tether tether free
+    host: boat_computer
     summary: Stop the programs holding pins, so the pins go back to safe and can be used again.
     params:
       - {name: names, type: list, required: false, choices_from: 'ros2 run tether tether list --choices', description: 'Only these pins, e.g. thruster_fl power; empty frees every pin.'}
